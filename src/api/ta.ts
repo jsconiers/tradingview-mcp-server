@@ -58,6 +58,19 @@ export interface RankByTAResponse {
   ranked: RankedSymbol[];
 }
 
+// ---- confluence types ----
+export interface ConfluenceInput { symbols: string[]; timeframes?: Timeframe[]; }
+export interface ConfluenceSymbol {
+  symbol: string;
+  by_timeframe: Record<string, string>;   // tf -> label
+  bullish: number; bearish: number; neutral: number;
+  agreement: number;                       // 0..1 share of tfs agreeing with the majority direction
+  bias: "bullish" | "bearish" | "mixed";
+  counter_trend: boolean;                  // shortest tf disagrees with the longest tf
+  note: string;
+}
+export interface ConfluenceResponse { timeframes: string[]; symbols: ConfluenceSymbol[]; }
+
 /**
  * Score → label mapping per spec:
  * <= -0.5 → strong_sell
@@ -270,5 +283,52 @@ export class TAClient {
       weights: tfWeights,
       ranked,
     };
+  }
+
+  // ---- multi-timeframe confluence ----------------------------------------
+  /**
+   * Summarise agreement of the Recommend.All signal across timeframes and flag
+   * counter-trend setups (shortest tf disagreeing with the longest tf).
+   */
+  async getConfluence(input: ConfluenceInput): Promise<ConfluenceResponse> {
+    const timeframes = input.timeframes ?? (["5", "15", "60", "240", "1D"] as Timeframe[]);
+    const summary = await this.getTASummary({ symbols: input.symbols, timeframes, include_components: false });
+
+    const dir = (label: string): 1 | -1 | 0 =>
+      label.includes("buy") ? 1 : label.includes("sell") ? -1 : 0;
+
+    const symbols: ConfluenceSymbol[] = summary.symbols.map((s) => {
+      const by_timeframe: Record<string, string> = {};
+      let bullish = 0, bearish = 0, neutral = 0;
+      for (const tf of timeframes) {
+        const label = s.timeframes[tf]?.summary ?? "neutral";
+        by_timeframe[tf] = label;
+        const d = dir(label);
+        if (d > 0) bullish++; else if (d < 0) bearish++; else neutral++;
+      }
+      const total = timeframes.length;
+      const majority = Math.max(bullish, bearish, neutral);
+      const agreement = Math.round((majority / total) * 100) / 100;
+      const bias: ConfluenceSymbol["bias"] =
+        bullish > bearish && bullish >= neutral ? "bullish"
+        : bearish > bullish && bearish >= neutral ? "bearish"
+        : "mixed";
+
+      const shortTf = timeframes[0];
+      const longTf = timeframes[timeframes.length - 1];
+      const shortDir = dir(s.timeframes[shortTf]?.summary ?? "neutral");
+      const longDir = dir(s.timeframes[longTf]?.summary ?? "neutral");
+      const counter_trend = shortDir !== 0 && longDir !== 0 && shortDir !== longDir;
+
+      const note = counter_trend
+        ? `Counter-trend: ${shortTf} is ${by_timeframe[shortTf]} against ${longTf} ${by_timeframe[longTf]}.`
+        : bias === "mixed"
+          ? "No clear alignment across timeframes."
+          : `${bias} alignment on ${majority}/${total} timeframes.`;
+
+      return { symbol: s.symbol, by_timeframe, bullish, bearish, neutral, agreement, bias, counter_trend, note };
+    });
+
+    return { timeframes, symbols };
   }
 }

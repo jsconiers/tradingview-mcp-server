@@ -22,6 +22,11 @@ import { SearchTool } from "./tools/search.js";
 import { MetainfoTool } from "./tools/metainfo.js";
 import { TATool } from "./tools/ta.js";
 import { FieldsTool } from "./tools/fields.js";
+import { AnalyticsTool } from "./tools/analytics.js";
+import { CalendarTool } from "./tools/calendar.js";
+import { DiscoveryTool } from "./tools/discovery.js";
+import { CandleTool } from "./tools/candles.js";
+import { PcsTool } from "./tools/pcs.js";
 import { PresetsTool, PRESETS } from "./resources/presets.js";
 import { Cache } from "./utils/cache.js";
 import { RateLimiter } from "./utils/rateLimit.js";
@@ -46,6 +51,11 @@ const metainfoTool = new MetainfoTool(metainfoClient, cache, rateLimiter);
 const taTool = new TATool(client, cache, rateLimiter);
 const fieldsTool = new FieldsTool();
 const presetsTool = new PresetsTool();
+const analyticsTool = new AnalyticsTool(client, cache, rateLimiter);
+const calendarTool = new CalendarTool(cache, rateLimiter);
+const discoveryTool = new DiscoveryTool(client, rateLimiter);
+const candleTool = new CandleTool(client, rateLimiter);
+const pcsTool = new PcsTool(client, rateLimiter);
 
 // Start cache cleanup
 cache.startCleanup();
@@ -554,6 +564,319 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
           idempotentHint: true,
         },
       },
+      {
+        name: "get_indicators",
+        description:
+          "Get numeric technical indicator values for one or more symbols at a chosen timeframe. Returns raw readings (RSI, MACD, ATR, VWAP, EMA/SMA stack, Stochastics, ADX, CCI, Bollinger) rather than buy/sell labels. Use indicator set names (price, oscillators, moving_averages, volatility, all) and/or explicit TradingView column names.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            symbols: { type: "array", items: { type: "string" }, description: "Tickers, e.g. ['NYSE:ICE','NASDAQ:AAPL']. Max 50." },
+            indicators: { type: "array", items: { type: "string" }, description: "Set names (price, oscillators, moving_averages, volatility, all) and/or raw columns (RSI, ATR, VWAP, MACD.macd, EMA20...). Default: ['price','oscillators']." },
+            timeframe: { type: "string", description: "1,3,5,15,30,45,60,120,180,240,1D,1W,1M. Default: 1D." },
+          },
+          required: ["symbols"],
+        },
+        annotations: { readOnlyHint: true, idempotentHint: true },
+      },
+      {
+        name: "ta_confluence",
+        description:
+          "Multi-timeframe confluence: summarises whether the TradingView signal agrees across timeframes and flags counter-trend setups (shortest timeframe disagreeing with the longest). Returns per-timeframe labels, an agreement ratio, an overall bias, and a counter_trend flag.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            symbols: { type: "array", items: { type: "string" }, description: "Tickers. Max 50." },
+            timeframes: { type: "array", items: { type: "string" }, description: "Ordered short to long. Default: ['5','15','60','240','1D']." },
+          },
+          required: ["symbols"],
+        },
+        annotations: { readOnlyHint: true, idempotentHint: true },
+      },
+      {
+        name: "scan_watchlist",
+        description:
+          "Scan a fixed set of symbols in one call and return a compact per-symbol row of price, key indicators (RSI/ATR/VWAP/SMA50/SMA200 by default), and a TA signal at the chosen timeframe. Ideal for a recurring watchlist sweep.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            symbols: { type: "array", items: { type: "string" }, description: "Tickers. Max 100." },
+            columns: { type: "array", items: { type: "string" }, description: "Optional override of the per-row columns." },
+            ta_timeframe: { type: "string", description: "Timeframe for the TA signal column. Default: 1D." },
+          },
+          required: ["symbols"],
+        },
+        annotations: { readOnlyHint: true, idempotentHint: true },
+      },
+      {
+        name: "market_breadth",
+        description:
+          "Market breadth and sector rotation snapshot for a market. Samples the largest primary listings and reports advancers/decliners, advance-decline ratio, % above SMA50/SMA200, average change, and per-sector average change ranked best to worst.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            market: { type: "string", description: "Market, e.g. 'america' (default), 'uk', 'germany'..." },
+            universe: { type: "number", description: "How many top-cap names to sample (50-2000). Default: 500." },
+          },
+          required: [],
+        },
+        annotations: { readOnlyHint: true, idempotentHint: true },
+      },
+      {
+        name: "relative_strength",
+        description:
+          "Relative strength of symbols versus a benchmark (default SP:SPX) across Perf.W/1M/3M/6M/Y/YTD. Returns the performance spread per horizon plus a blended rs_score, ranked strongest to weakest. (Performance spread, not statistical correlation.)",
+        inputSchema: {
+          type: "object",
+          properties: {
+            symbols: { type: "array", items: { type: "string" }, description: "Tickers to rank. Max 50." },
+            benchmark: { type: "string", description: "Benchmark ticker. Default: 'SP:SPX'." },
+          },
+          required: ["symbols"],
+        },
+        annotations: { readOnlyHint: true, idempotentHint: true },
+      },
+      {
+        name: "check_condition",
+        description:
+          "Evaluate a numeric threshold on a single symbol's field at a timeframe, on demand (pollable). Returns the actual value and whether the condition is currently true. For crossovers or set membership use screen_stocks filters.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            symbol: { type: "string", description: "Ticker, e.g. 'NYSE:ICE'." },
+            field: { type: "string", description: "Column, e.g. 'RSI', 'close', 'ATR'." },
+            operator: { type: "string", enum: ["greater", "less", "greater_or_equal", "less_or_equal", "equal", "not_equal"] },
+            value: { type: "number", description: "Threshold to compare against." },
+            timeframe: { type: "string", description: "Default: 1D." },
+          },
+          required: ["symbol", "field", "operator", "value"],
+        },
+        annotations: { readOnlyHint: true, idempotentHint: true },
+      },
+      {
+        name: "earnings_calendar",
+        description:
+          "Upcoming earnings. Either pass `symbols` to get each one's next earnings date and days-until, or omit symbols and pass `within_days` to screen a market for companies reporting in that window. Uses the scanner's earnings date fields.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            symbols: { type: "array", items: { type: "string" }, description: "Tickers (max 100). If provided, screen mode is ignored." },
+            market: { type: "string", description: "Screen-mode market. Default: 'america'." },
+            within_days: { type: "number", description: "Screen-mode window in days (1-90). Default: 7." },
+          },
+          required: [],
+        },
+        annotations: { readOnlyHint: true, idempotentHint: true },
+      },
+      {
+        name: "economic_calendar",
+        description:
+          "Economic events (CPI, FOMC, NFP, etc.) for a date range and country set. NOTE: uses an unofficial TradingView endpoint separate from the scanner; best-effort and may need header/param tweaks.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            from: { type: "string", description: "ISO date (YYYY-MM-DD). Default: today." },
+            to: { type: "string", description: "ISO date. Default: +7 days." },
+            countries: { type: "array", items: { type: "string" }, description: "ISO country codes, e.g. ['US']. Default: ['US']." },
+            min_importance: { type: "number", enum: [-1, 0, 1], description: "-1 low, 0 medium+, 1 high. Default: 0." },
+          },
+          required: [],
+        },
+        annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
+      },
+      {
+        name: "get_news",
+        description:
+          "Recent news headlines, market-wide or for a specific symbol. NOTE: uses an unofficial TradingView news endpoint separate from the scanner; best-effort and may need header/param tweaks.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            symbol: { type: "string", description: "Optional ticker, e.g. 'NASDAQ:AAPL'. Omit for general market news." },
+            limit: { type: "number", description: "Max headlines (1-50). Default: 15." },
+          },
+          required: [],
+        },
+        annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
+      },
+      {
+        name: "premarket_movers",
+        description:
+          "Premarket gainers/losers for a market. Returns symbols with the largest premarket move plus gap and relative volume. NOTE: premarket fields only populate 4:00-9:30 ET; outside that window results will be empty.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            market: { type: "string", description: "Market. Default: 'america'." },
+            direction: { type: "string", enum: ["up", "down"], description: "Gainers ('up', default) or losers ('down')." },
+            min_change: { type: "number", description: "Minimum absolute premarket % move. Default: 2." },
+            min_price: { type: "number", description: "Liquidity floor: minimum share price. Default: 5. Set 0 to disable." },
+            min_avg_volume: { type: "number", description: "Liquidity floor: minimum 10-day average volume. Default: 500000. Set 0 to disable." },
+            limit: { type: "number", description: "Max rows (1-100). Default: 25." },
+          },
+          required: [],
+        },
+        annotations: { readOnlyHint: true, idempotentHint: true },
+      },
+      {
+        name: "volume_surge",
+        description:
+          "Stocks trading on unusually high volume right now, ranked by relative volume (today vs its 10-day average). Surfaces names 'in play' before they show up on price screens.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            market: { type: "string", description: "Market. Default: 'america'." },
+            min_rel_volume: { type: "number", description: "Minimum relative volume (e.g. 2 = twice normal). Default: 2." },
+            min_price: { type: "number", description: "Liquidity floor: minimum share price. Default: 5. Set 0 to disable." },
+            min_avg_volume: { type: "number", description: "Liquidity floor: minimum 10-day average volume. Default: 500000. Set 0 to disable." },
+            limit: { type: "number", description: "Max rows (1-100). Default: 25." },
+          },
+          required: [],
+        },
+        annotations: { readOnlyHint: true, idempotentHint: true },
+      },
+      {
+        name: "near_extremes",
+        description:
+          "Stocks trading within a given percentage of their 52-week or all-time high or low. Use for breakout watch (near highs) or bounce/falling-knife watch (near lows). Computes distance client-side over a market sample.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            market: { type: "string", description: "Market. Default: 'america'." },
+            direction: { type: "string", enum: ["high", "low"], description: "Proximity to the high (default) or the low." },
+            basis: { type: "string", enum: ["52w", "all"], description: "52-week (default) or all-time extreme." },
+            within_pct: { type: "number", description: "Max distance from the extreme, in %. Default: 2." },
+            universe: { type: "number", description: "How many top-cap names to sample (100-3000). Default: 1000." },
+            limit: { type: "number", description: "Max rows (1-100). Default: 25." },
+          },
+          required: [],
+        },
+        annotations: { readOnlyHint: true, idempotentHint: true },
+      },
+      {
+        name: "dividend_calendar",
+        description:
+          "Upcoming ex-dividend dates. Pass `symbols` for a specific set (returns next & last ex-date, yield, and payout-streak years), or omit symbols and pass `within_days` to screen a market for stocks going ex-dividend in that window.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            symbols: { type: "array", items: { type: "string" }, description: "Tickers (max 100). If provided, screen mode is ignored." },
+            market: { type: "string", description: "Screen-mode market. Default: 'america'." },
+            within_days: { type: "number", description: "Screen-mode window in days (1-90). Default: 14." },
+          },
+          required: [],
+        },
+        annotations: { readOnlyHint: true, idempotentHint: true },
+      },
+      {
+        name: "scan_conditions",
+        description:
+          "Evaluate many numeric threshold conditions across many symbols in one call. Each condition is {field, operator, value, timeframe?}. Returns, per symbol, which conditions are met plus all/any flags. A pollable multi-symbol alert panel.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            symbols: { type: "array", items: { type: "string" }, description: "Tickers (max 50)." },
+            conditions: {
+              type: "array",
+              description: "Up to 12 conditions.",
+              items: {
+                type: "object",
+                properties: {
+                  field: { type: "string", description: "Column, e.g. 'RSI', 'close', 'ATR'." },
+                  operator: { type: "string", enum: ["greater", "less", "greater_or_equal", "less_or_equal", "equal", "not_equal"] },
+                  value: { type: "number", description: "Threshold." },
+                  timeframe: { type: "string", description: "Optional, e.g. '60','240','1D'. Default: 1D." },
+                },
+                required: ["field", "operator", "value"],
+              },
+            },
+          },
+          required: ["symbols", "conditions"],
+        },
+        annotations: { readOnlyHint: true, idempotentHint: true },
+      },
+      {
+        name: "sector_deep_dive",
+        description:
+          "Constituents of one sector ranked by performance/momentum, with a breadth summary (avg change, % above SMA50). Use after market_breadth flags a hot or cold sector. Sector names follow TradingView's taxonomy (e.g. 'Finance', 'Electronic Technology', 'Technology Services').",
+        inputSchema: {
+          type: "object",
+          properties: {
+            sector: { type: "string", description: "TradingView sector name (required)." },
+            market: { type: "string", description: "Market. Default: 'america'." },
+            sort_by: { type: "string", description: "Sort field. Default: 'Perf.1M'." },
+            sort_order: { type: "string", enum: ["asc", "desc"], description: "Default: 'desc'." },
+            min_price: { type: "number", description: "Liquidity floor: minimum share price. Default: 5. Set 0 to disable." },
+            min_avg_volume: { type: "number", description: "Liquidity floor: minimum 10-day average volume. Default: 500000. Set 0 to disable." },
+            limit: { type: "number", description: "Max rows (1-100). Default: 25." },
+          },
+          required: ["sector"],
+        },
+        annotations: { readOnlyHint: true, idempotentHint: true },
+      },
+      {
+        name: "market_pulse",
+        description:
+          "One-call macro regime snapshot: indices (SPX/NDX/DJI/RUT), VIX, DXY, US10Y, gold, oil, and BTC with price, change, and trailing performance. Override the basket via `symbols`.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            symbols: { type: "array", items: { type: "string" }, description: "Optional basket override (tickers)." },
+          },
+          required: [],
+        },
+        annotations: { readOnlyHint: true, idempotentHint: true },
+      },
+      {
+        name: "candle_patterns",
+        description:
+          "Detect TradingView-native candlestick patterns for specific symbols at a timeframe, classified bullish/bearish/indecision and reversal/continuation. Each fired reversal is gated by trend context: a bullish reversal is tagged a BUY setup only when it prints into a pullback/oversold, a bearish reversal a SELL setup only into strength, with a 0-100 strength score and confirmation status. Covers 11 of the classic patterns natively (hammer, inverted hammer, engulfing, morning/evening star, shooting star, hanging man, doji, spinning top, three white soldiers/black crows) plus harami, abandoned baby, kicking, tri-star and more. Not covered: piercing line, dark cloud cover, rising/falling three methods (need raw OHLC bars).",
+        inputSchema: {
+          type: "object",
+          properties: {
+            symbols: { type: "array", items: { type: "string" }, description: "Tickers (max 50)." },
+            timeframe: { type: "string", description: "1,3,5,15,30,45,60,120,180,240,1D,1W,1M. Default: 1D." },
+            include: { type: "string", enum: ["all", "bullish", "bearish", "reversal"], description: "Which patterns to report. Default: 'all'." },
+          },
+          required: ["symbols"],
+        },
+        annotations: { readOnlyHint: true, idempotentHint: true },
+      },
+      {
+        name: "scan_reversals",
+        description:
+          "The alert: scan a watchlist (`symbols`) or a whole market for actionable candlestick reversal setups, ranked by strength. Bullish mode finds reversal candles printing in a pullback/oversold (buy-the-dip setups where selling pressure is subsiding); bearish mode finds reversal candles printing into strength. In market mode it first narrows to pullbacks (RSI<50 & below SMA20) or rallies, then checks for candle triggers.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            direction: { type: "string", enum: ["bullish", "bearish"], description: "Buy-the-dip reversals ('bullish', default) or sell-the-rip ('bearish')." },
+            timeframe: { type: "string", description: "1,3,5,15,30,45,60,120,180,240,1D,1W,1M. Default: 1D." },
+            symbols: { type: "array", items: { type: "string" }, description: "Watchlist mode (max 100). Omit to scan a market." },
+            market: { type: "string", description: "Market-mode market. Default: 'america'." },
+            universe: { type: "number", description: "Market-mode sample size (100-3000). Default: 800." },
+            min_strength: { type: "number", description: "Only return setups at/above this strength (0-100). Default: 0." },
+            min_price: { type: "number", description: "Liquidity floor (market mode): minimum share price. Default: 5. Set 0 to disable." },
+            min_avg_volume: { type: "number", description: "Liquidity floor (market mode): minimum 10-day average volume. Default: 500000. Set 0 to disable." },
+            limit: { type: "number", description: "Max rows (1-100). Default: 25." },
+          },
+          required: [],
+        },
+        annotations: { readOnlyHint: true, idempotentHint: true },
+      },
+      {
+        name: "pcs_confirm",
+        description:
+          "On-demand entry confirmation for the ASD 0DTE put-credit-spread strategy (Step 2 technicals only). Checks (a) SPX up on the day — equivalent to price above the daily 2-period SMA — and (b) the fast EMA above the slow EMA on the intraday timeframe (default EMA20 > EMA40 on the 1-minute). Returns a GO/SKIP verdict with both readings. Does NOT evaluate ASD (Step 1, a manual gate) or the >=$1.80 ATM 5-wide credit (Step 3, which needs the live SPX 0DTE option chain).",
+        inputSchema: {
+          type: "object",
+          properties: {
+            symbol: { type: "string", description: "Index/symbol. Default: 'SP:SPX'." },
+            fast_ema: { type: "number", description: "Fast EMA length. Default: 20." },
+            slow_ema: { type: "number", description: "Slow EMA length. Default: 40." },
+            ema_timeframe: { type: "string", description: "Timeframe for the EMA momentum check. Default: '1' (1-minute)." },
+          },
+          required: [],
+        },
+        annotations: { readOnlyHint: true, idempotentHint: true },
+      },
 
     ],
   };
@@ -718,6 +1041,101 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
             },
           ],
         };
+      }
+
+      case "get_indicators": {
+        const result = await analyticsTool.getIndicators(args as any);
+        return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+      }
+
+      case "ta_confluence": {
+        const result = await taTool.getConfluence(args as any);
+        return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+      }
+
+      case "scan_watchlist": {
+        const result = await analyticsTool.scanWatchlist(args as any);
+        return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+      }
+
+      case "market_breadth": {
+        const result = await analyticsTool.marketBreadth(args as any);
+        return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+      }
+
+      case "relative_strength": {
+        const result = await analyticsTool.relativeStrength(args as any);
+        return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+      }
+
+      case "check_condition": {
+        const result = await analyticsTool.checkCondition(args as any);
+        return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+      }
+
+      case "earnings_calendar": {
+        const result = await analyticsTool.earningsCalendar(args as any);
+        return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+      }
+
+      case "economic_calendar": {
+        const result = await calendarTool.economicCalendar(args as any);
+        return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+      }
+
+      case "get_news": {
+        const result = await calendarTool.getNews(args as any);
+        return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+      }
+
+      case "premarket_movers": {
+        const result = await discoveryTool.premarketMovers(args as any);
+        return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+      }
+
+      case "volume_surge": {
+        const result = await discoveryTool.volumeSurge(args as any);
+        return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+      }
+
+      case "near_extremes": {
+        const result = await discoveryTool.nearExtremes(args as any);
+        return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+      }
+
+      case "dividend_calendar": {
+        const result = await discoveryTool.dividendCalendar(args as any);
+        return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+      }
+
+      case "scan_conditions": {
+        const result = await discoveryTool.scanConditions(args as any);
+        return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+      }
+
+      case "sector_deep_dive": {
+        const result = await discoveryTool.sectorDeepDive(args as any);
+        return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+      }
+
+      case "market_pulse": {
+        const result = await discoveryTool.marketPulse(args as any);
+        return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+      }
+
+      case "candle_patterns": {
+        const result = await candleTool.candlePatterns(args as any);
+        return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+      }
+
+      case "scan_reversals": {
+        const result = await candleTool.scanReversals(args as any);
+        return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+      }
+
+      case "pcs_confirm": {
+        const result = await pcsTool.confirm(args as any);
+        return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
       }
 
       default:

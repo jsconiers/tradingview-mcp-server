@@ -40,4 +40,14 @@ export class TATool {
       weights: input.weights,
     });
   }
+
+  async getConfluence(input: {
+    symbols: string[];
+    timeframes?: string[];
+  }): Promise<any> {
+    return this.taClient.getConfluence({
+      symbols: input.symbols,
+      timeframes: input.timeframes as any,
+    });
+  }
 }
